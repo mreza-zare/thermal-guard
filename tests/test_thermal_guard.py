@@ -49,6 +49,7 @@ class TestThermalGuard(unittest.TestCase):
                         {"Text": "Temperatures", "Children": [
                             {"Text": "CPU Package", "Value": "84.5 °C"},
                             {"Text": "Core #1", "Value": "82.0 °C"},
+                            {"Text": "CPU Core #1 Distance to TjMax", "Value": "18.0 °C"},
                         ]}
                     ],
                 },
@@ -58,6 +59,8 @@ class TestThermalGuard(unittest.TestCase):
                     "Children": [
                         {"Text": "Temperatures", "Children": [
                             {"Text": "Drive Temperature", "Value": "49.0 °C"},
+                            {"Text": "Warning Temperature", "Value": "86.0 °C"},
+                            {"Text": "Critical Temperature", "Value": "89.0 °C"},
                         ]}
                     ],
                 },
@@ -67,6 +70,7 @@ class TestThermalGuard(unittest.TestCase):
                     "Children": [
                         {"Text": "Temperatures", "Children": [
                             {"Text": "GPU Core", "Value": "56.0 °C"},
+                            {"Text": "GPU Hot Spot", "Value": "69.5 °C"},
                         ]}
                     ],
                 },

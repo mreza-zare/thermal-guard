@@ -13,6 +13,8 @@ A safe, lightweight Windows hardware thermal monitor and allow-list process guar
 
 ## Quick Start
 
+On Windows, double-click **`ThermalGuard.exe`** (compiled from [`launcher.cs`](launcher.cs)) for an interactive menu (`status`, `watch`, `report`, `resume-all`), or pass any CLI flags straight through (for example, `ThermalGuard.exe --json status`).
+
 ```bash
 pip install -r requirements.txt
 
@@ -51,7 +53,7 @@ Available MCP tools (7): `get_status`, `check_thermal_ok` (pre-flight gate befor
 ### Enabling CPU Temperature Sources (Recommended)
 
 - **Option A — HWiNFO64:** open `HWiNFO64` → check **Sensors-only** → click **Start Logging** (save CSV) → pass `--hwinfo-csv <file>` (or set `"hwinfo_csv"` in `config.local.json`).
-- **Option B — LibreHardwareMonitor (`MPL-2.0`):** run LibreHardwareMonitor → **Options → Remote Web Server → Run** (port `8085`, bound locally on `127.0.0.1`). `thermal-guard` auto-detects `http://127.0.0.1:8085/data.json`.
+- **Option B — LibreHardwareMonitor (`MPL-2.0`):** run LibreHardwareMonitor → **Options → Remote Web Server → Run** (port `8085`). `thermal-guard` auto-detects `http://127.0.0.1:8085/data.json` (and note: LHM `0.9.6` registers `HTTP://+:8085/` on HTTP.sys regardless of `listenerIp`, so keep Windows Firewall inbound blocking enabled on port `8085`).
 
 ---
 
@@ -81,7 +83,7 @@ python -m unittest discover -s tests -v
 - به‌جای نوشتن یا باندل کردن درایور ناشناخته، از منابع معتبر و رسمی استفاده می‌کند: **LibreHardwareMonitor** (`MPL-2.0` از طریق API محلی `127.0.0.1:8085`)، لاگ CSV برنامه **HWiNFO64**، **`nvidia-smi`** و **`psutil`**.
 - با منطق **debounce + hysteresis** (مکث روی `93°C` به‌مدت `10s`، ازسرگیری زیر `78°C` پس از حداقل `60s`) و **استراحت دوره‌ای `45 / 5`** تنها پروسه‌های مجاز مشخص‌شده (`--watch ffmpeg.exe`) را موقتاً معلق می‌کند.
 - هرگز به پروسه‌های حیاتی ویندوز یا PID خودش/والدش دست نمی‌زند، و با `Ctrl+C` یا دستور `resume-all` همه‌چیز را امن بازمی‌گرداند.
-- دارای سرور MCP (`mcp_server.py` با **۷ ابزار** شامل دروازه پیش‌چک دمایی `check_thermal_ok`) و کاملاً سازگار با اجرای هم‌زمان کنار `media-archive-compressor`، `meeting-silence-tool` و `compression-calculator`.
+- دارای فایل اجرایی کم‌حجم `ThermalGuard.exe` (ساخته‌شده از `launcher.cs`) با منوی ساده، سرور MCP (`mcp_server.py` با **۷ ابزار** شامل دروازه پیش‌چک دمایی `check_thermal_ok`) و کاملاً سازگار با اجرای هم‌زمان کنار `media-archive-compressor`، `meeting-silence-tool` و `compression-calculator`.
 
 ## Documentation
 

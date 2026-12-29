@@ -71,9 +71,10 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
-    """Extract CPU package, GPU, and highest SSD temperature from LibreHardwareMonitor JSON."""
+    """Extract CPU package, GPU core, and highest active SSD temperature from LibreHardwareMonitor JSON."""
     cpu_temps: List[float] = []
     cpu_pkg: List[float] = []
+    gpu_core: List[float] = []
     gpu_temps: List[float] = []
     ssd_temps: List[float] = []
 
@@ -89,16 +90,22 @@ def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
                 ctx = f"{hw_ctx} {low}".strip()
 
         if "°c" in val_str.lower() or node_type == "temperature":
-            v = _parse_number(val_str)
-            if v is not None and 0.0 < v < 130.0:
-                if "package" in low and ("cpu" in ctx or "intel" in ctx or "ryzen" in ctx):
-                    cpu_pkg.append(v)
-                elif "cpu" in low or ("core" in low and ("cpu" in ctx or "intel" in ctx or "ryzen" in ctx)):
-                    cpu_temps.append(v)
-                elif "gpu" in low or "nvidia" in ctx or "radeon" in ctx:
-                    gpu_temps.append(v)
-                elif any(k in low or k in ctx for k in ("nvme", "ssd", "drive", "composite", "disk")):
-                    ssd_temps.append(v)
+            if any(skip in low for skip in ("distance to tjmax", "warning temperature", "critical temperature")):
+                pass
+            else:
+                v = _parse_number(val_str)
+                if v is not None and 0.0 < v < 130.0:
+                    if "package" in low and ("cpu" in ctx or "intel" in ctx or "ryzen" in ctx):
+                        cpu_pkg.append(v)
+                    elif "cpu" in low or ("core" in low and ("cpu" in ctx or "intel" in ctx or "ryzen" in ctx)):
+                        cpu_temps.append(v)
+                    elif "gpu" in low or "nvidia" in ctx or "radeon" in ctx:
+                        if "gpu core" in low or ("hot spot" not in low and "hotspot" not in low and "junction" not in low):
+                            gpu_core.append(v)
+                        else:
+                            gpu_temps.append(v)
+                    elif any(k in low or k in ctx for k in ("nvme", "ssd", "drive", "composite", "disk")):
+                        ssd_temps.append(v)
 
         for ch in node.get("Children") or []:
             if isinstance(ch, dict):
@@ -107,7 +114,7 @@ def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
     walk(data, "")
     return {
         "cpu_temp_c": max(cpu_pkg) if cpu_pkg else (max(cpu_temps) if cpu_temps else None),
-        "gpu_temp_c": max(gpu_temps) if gpu_temps else None,
+        "gpu_temp_c": max(gpu_core) if gpu_core else (max(gpu_temps) if gpu_temps else None),
         "ssd_temp_c": max(ssd_temps) if ssd_temps else None,
     }
 
