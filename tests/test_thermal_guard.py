@@ -1,0 +1,164 @@
+"""Isolated unit tests for thermal-guard sensors, policy, safety invariants, and recovery."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from guard import PROTECTED_PROCESS_NAMES, ProcessGuard, _is_safe_target
+from policy import ThermalPolicy, ThermalStateMachine
+from sensors import SensorSnapshot, _is_loopback_url, parse_hwinfo_csv_tail, parse_lhm_tree
+
+
+class _FakeProc:
+    def __init__(self, pid: int, name: str):
+        self.pid = pid
+        self._name = name
+
+    def name(self) -> str:
+        return self._name
+
+
+class TestThermalGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tg_test_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_loopback_security_check(self):
+        self.assertTrue(_is_loopback_url("http://127.0.0.1:8085/data.json"))
+        self.assertTrue(_is_loopback_url("http://localhost:8085/data.json"))
+        self.assertFalse(_is_loopback_url("http://example.com:8085/data.json"))
+        self.assertFalse(_is_loopback_url("file:///etc/passwd"))
+
+    def test_lhm_json_and_hwinfo_csv_parsers(self):
+        lhm_fixture = {
+            "Text": "Sensor",
+            "Children": [
+                {
+                    "Text": "Intel Core i5-10300H",
+                    "Type": "Hardware",
+                    "Children": [
+                        {"Text": "Temperatures", "Children": [
+                            {"Text": "CPU Package", "Value": "84.5 °C"},
+                            {"Text": "Core #1", "Value": "82.0 °C"},
+                        ]}
+                    ],
+                },
+                {
+                    "Text": "NVMe SSD",
+                    "Type": "Hardware",
+                    "Children": [
+                        {"Text": "Temperatures", "Children": [
+                            {"Text": "Drive Temperature", "Value": "49.0 °C"},
+                        ]}
+                    ],
+                },
+                {
+                    "Text": "NVIDIA GPU",
+                    "Type": "Hardware",
+                    "Children": [
+                        {"Text": "Temperatures", "Children": [
+                            {"Text": "GPU Core", "Value": "56.0 °C"},
+                        ]}
+                    ],
+                },
+            ],
+        }
+        parsed = parse_lhm_tree(lhm_fixture)
+        self.assertEqual(parsed["cpu_temp_c"], 84.5)
+        self.assertEqual(parsed["ssd_temp_c"], 49.0)
+        self.assertEqual(parsed["gpu_temp_c"], 56.0)
+
+        csv_file = self.tmp / "hwinfo.csv"
+        csv_file.write_text(
+            "Date,Time,CPU Package [°C],Drive Temperature [°C],GPU Temperature [°C],Core Thermal Throttling [Yes/No]\n"
+            "29.12.2026,19:30:00,72.0,45.0,50.0,No\n"
+            "29.12.2026,19:30:03,89.5,51.0,61.0,Yes\n",
+            encoding="utf-8",
+        )
+        hw = parse_hwinfo_csv_tail(csv_file)
+        self.assertEqual(hw["cpu_temp_c"], 89.5)
+        self.assertEqual(hw["ssd_temp_c"], 51.0)
+        self.assertEqual(hw["gpu_temp_c"], 61.0)
+        self.assertTrue(hw["cpu_throttling"])
+
+    def test_debounce_hysteresis_emergency_and_duty_cycle(self):
+        pol = ThermalPolicy(
+            cpu_warn_c=86, cpu_pause_c=93, cpu_resume_c=78, cpu_emergency_c=98,
+            sustain_seconds=10, min_cooldown_seconds=60, duty_work_min=45, duty_rest_min=5,
+        )
+        sm = ThermalStateMachine(pol)
+
+        # Brief 2s spike above pause_c must NOT pause (debounce)
+        d1 = sm.step(SensorSnapshot(timestamp=0, cpu_temp_c=94.0))
+        d2 = sm.step(SensorSnapshot(timestamp=2, cpu_temp_c=94.0))
+        self.assertEqual(d1.state, "WARNING")
+        self.assertEqual(d2.action, "NONE")
+
+        # Sustained >= 10s triggers PAUSE -> COOLDOWN
+        d3 = sm.step(SensorSnapshot(timestamp=11, cpu_temp_c=94.0))
+        self.assertEqual(d3.state, "COOLDOWN")
+        self.assertEqual(d3.action, "PAUSE")
+
+        # Still within min_cooldown_seconds even if cool -> stays COOLDOWN
+        d4 = sm.step(SensorSnapshot(timestamp=30, cpu_temp_c=70.0))
+        self.assertEqual(d4.state, "COOLDOWN")
+        self.assertEqual(d4.action, "NONE")
+
+        # Past min_cooldown_seconds, but temp still above resume_c (78) -> stays COOLDOWN
+        d5 = sm.step(SensorSnapshot(timestamp=80, cpu_temp_c=82.0))
+        self.assertEqual(d5.state, "COOLDOWN")
+        self.assertEqual(d5.action, "NONE")
+
+        # Drops below resume_c after min_cooldown_seconds -> RESUME
+        d6 = sm.step(SensorSnapshot(timestamp=85, cpu_temp_c=77.0))
+        self.assertEqual(d6.state, "NORMAL")
+        self.assertEqual(d6.action, "RESUME")
+
+        # Emergency triggers immediately without debounce
+        d7 = sm.step(SensorSnapshot(timestamp=90, cpu_temp_c=98.5))
+        self.assertEqual(d7.state, "EMERGENCY")
+        self.assertEqual(d7.action, "ALERT_EMERGENCY")
+
+        # Periodic duty-cycle works even when cpu_temp_c is None
+        sm2 = ThermalStateMachine(ThermalPolicy(duty_work_min=10, duty_rest_min=2))
+        self.assertEqual(sm2.step(SensorSnapshot(timestamp=0), watched_active=True).action, "NONE")
+        self.assertEqual(sm2.step(SensorSnapshot(timestamp=601), watched_active=True).action, "PAUSE")
+        self.assertEqual(sm2.step(SensorSnapshot(timestamp=650), watched_active=True).state, "COOLDOWN")
+        self.assertEqual(sm2.step(SensorSnapshot(timestamp=725), watched_active=True).action, "RESUME")
+
+    def test_protected_os_and_self_pid_never_targeted(self):
+        my_pid = os.getpid()
+        protected_pids = {my_pid, 1}
+        allow = {"python.exe", "explorer.exe", "ffmpeg.exe"}
+        self.assertFalse(_is_safe_target(_FakeProc(my_pid, "python.exe"), allow, protected_pids))
+        self.assertFalse(_is_safe_target(_FakeProc(999, "explorer.exe"), allow, protected_pids))
+        self.assertFalse(_is_safe_target(_FakeProc(999, "csrss.exe"), set(PROTECTED_PROCESS_NAMES), protected_pids))
+        self.assertTrue(_is_safe_target(_FakeProc(12345, "ffmpeg.exe"), allow, protected_pids))
+
+    def test_battery_guard_and_dry_run_ledger_safety(self):
+        sm = ThermalStateMachine(ThermalPolicy(battery_pause_pct=20.0))
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=0, on_ac=False, battery_pct=18.0)).action, "PAUSE")
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=5, on_ac=False, battery_pct=15.0)).state, "COOLDOWN")
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=10, on_ac=True, battery_pct=16.0)).action, "RESUME")
+
+        ledger = self.tmp / "active_suspended.json"
+        ledger.write_text(json.dumps({"pids": {"999999": {"name": "ffmpeg.exe", "create_time": 1.0}}}), encoding="utf-8")
+        guard = ProcessGuard(["ffmpeg.exe"], state_path=ledger, dry_run=False)
+        stale = guard.load_stale_ledger()
+        self.assertIn(999999, stale)
+        # Resuming non-existent stale PID clears ledger safely without raising
+        guard.resume_all(include_ledger=True)
+        self.assertFalse(ledger.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

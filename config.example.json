@@ -1,0 +1,26 @@
+{
+  "watch_processes": ["ffmpeg.exe"],
+  "lhm_url": "http://127.0.0.1:8085/data.json",
+  "hwinfo_csv": "",
+  "poll_seconds": 3,
+  "log_path": "data/thermal_log.jsonl",
+  "state_path": "data/active_suspended.json",
+  "policy": {
+    "cpu_warn_c": 86.0,
+    "cpu_pause_c": 93.0,
+    "cpu_resume_c": 78.0,
+    "cpu_emergency_c": 98.0,
+    "gpu_warn_c": 80.0,
+    "gpu_pause_c": 86.0,
+    "gpu_resume_c": 74.0,
+    "gpu_emergency_c": 92.0,
+    "ssd_warn_c": 65.0,
+    "ssd_pause_c": 72.0,
+    "ssd_resume_c": 60.0,
+    "sustain_seconds": 10.0,
+    "min_cooldown_seconds": 60.0,
+    "battery_pause_pct": 20.0,
+    "duty_work_min": 45.0,
+    "duty_rest_min": 5.0
+  }
+}

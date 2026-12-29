@@ -1,0 +1,30 @@
+# Architecture
+
+Status: current. See [product.md](product.md) for policy rules and [README](../README.md) for setup; all docs are indexed in [index.md](index.md).
+
+## Module layout
+
+- [`sensors.py`](../sensors.py) — read-only pluggable telemetry (`SensorSnapshot`, `collect_snapshot`, `parse_lhm_tree`, `read_libre_hardware_monitor`, `parse_hwinfo_csv_tail`, `read_nvidia_smi`).
+- [`policy.py`](../policy.py) — pure state machine (`ThermalPolicy`, `ThermalStateMachine`, `PolicyDecision`) with zero OS side effects for easy testing.
+- [`guard.py`](../guard.py) — allow-list process controller (`ProcessGuard`), OS deny-list + ancestor PID chain protection, atomic `active_suspended.json` ledger, PID-reuse `create_time` check, optional `powercfg` clamp/restore, and `SetThreadExecutionState` sleep guard.
+- [`cli.py`](../cli.py) — `argparse` interface (`status`, `watch`, `report`, `resume-all`, `init-config`) with `SIGINT`/`SIGTERM`/`atexit` cleanup hooks.
+- [`tests/test_thermal_guard.py`](../tests/test_thermal_guard.py) — isolated `unittest` suite.
+
+## Dependencies & trust boundaries
+
+- **Single Python dependency:** `psutil>=5.9` ([`requirements.txt`](../requirements.txt)).
+- **Trusted external telemetry sources:** LibreHardwareMonitor (`MPL-2.0`), HWiNFO64 CSV logs, and `nvidia-smi`. No kernel drivers or third-party DLLs are bundled.
+- **Loopback enforcement:** `read_libre_hardware_monitor()` rejects non-loopback hosts (allows only `127.0.0.1`, `localhost`, `::1`).
+- **Subprocess safety:** `nvidia-smi` and `powercfg` are invoked with argument lists (never `shell=True`) and bounded timeouts.
+- **Process safety:** `ProcessGuard` checks explicit allow-list **and** hard-coded `PROTECTED_PROCESS_NAMES` **and** `_ancestor_pids()` before suspending or resuming.
+
+## Persistence
+
+No database is used. Local files under `data/` (gitignored):
+- `active_suspended.json` — tracks PIDs and `create_time` suspended by `thermal-guard`; removed once all are resumed.
+- `thermal_log.jsonl` — append-only structured sensor/decision log.
+
+## Verification
+
+- `python -m unittest discover -s tests -v` (5 unit tests covering loopback enforcement, LibreHardwareMonitor JSON & HWiNFO64 CSV parsing, debounce/hysteresis/emergency/duty-cycle state transitions, OS/self PID safety guards, battery guard, and stale ledger recovery).
+- Live read-only `python cli.py status` verified against this machine (`psutil` + `nvidia-smi`).

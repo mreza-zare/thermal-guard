@@ -1,0 +1,17 @@
+# Local configs, logs, and runtime state (NEVER commit)
+config.local.json
+active_suspended.json
+thermal_log*.jsonl
+*.csv
+data/
+
+# Python / OS / IDE
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
