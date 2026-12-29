@@ -8,6 +8,7 @@ Status: current. See [product.md](product.md) for policy rules and [README](../R
 - [`policy.py`](../policy.py) — pure state machine (`ThermalPolicy`, `ThermalStateMachine`, `PolicyDecision`) with zero OS side effects for easy testing.
 - [`guard.py`](../guard.py) — allow-list process controller (`ProcessGuard`), OS deny-list + ancestor PID chain protection, atomic `active_suspended.json` ledger, PID-reuse `create_time` check, optional `powercfg` clamp/restore, and `SetThreadExecutionState` sleep guard.
 - [`cli.py`](../cli.py) — `argparse` interface (`status`, `watch`, `report`, `resume-all`, `init-config`) with `SIGINT`/`SIGTERM`/`atexit` cleanup hooks.
+- [`mcp_server.py`](../mcp_server.py) — optional `FastMCP("thermal-guard")` `stdio` server exposing 7 tools including `check_thermal_ok()` pre-flight gate (`requirements-mcp.txt`).
 - [`tests/test_thermal_guard.py`](../tests/test_thermal_guard.py) — isolated `unittest` suite.
 
 ## Dependencies & trust boundaries

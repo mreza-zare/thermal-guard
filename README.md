@@ -32,6 +32,22 @@ python cli.py resume-all
 python cli.py report
 ```
 
+### MCP Server
+
+Optional dependency: `pip install -r requirements-mcp.txt` (`mcp>=1.0`). Run over `stdio`:
+
+```bash
+python mcp_server.py
+```
+
+Available MCP tools (7): `get_status`, `check_thermal_ok` (pre-flight gate before heavy encodes), `start_watch` (defaults to `dry_run=True`), `get_watch_status`, `stop_watch`, `get_report`, `resume_all`.
+
+### 4-Repo Media Suite Compatibility
+
+- Watches `ffmpeg.exe` for **both** `meeting-silence-tool` and `media-archive-compressor` concurrently.
+- Because Windows `SuspendThread` / `ResumeThread` is **reference-counted**, if both `thermal-guard` and `media-archive-compressor` suspend the same `ffmpeg.exe` PID, each resumes its own lock cleanly with no premature unpause (still, prefer enabling duty-cycle cooldown in **one** tool at a time for clarity).
+- Call `check_thermal_ok()` before launching long batches from an orchestrating MCP agent.
+
 ### Enabling CPU Temperature Sources (Recommended)
 
 - **Option A — HWiNFO64:** open `HWiNFO64` → check **Sensors-only** → click **Start Logging** (save CSV) → pass `--hwinfo-csv <file>` (or set `"hwinfo_csv"` in `config.local.json`).
@@ -65,6 +81,7 @@ python -m unittest discover -s tests -v
 - به‌جای نوشتن یا باندل کردن درایور ناشناخته، از منابع معتبر و رسمی استفاده می‌کند: **LibreHardwareMonitor** (`MPL-2.0` از طریق API محلی `127.0.0.1:8085`)، لاگ CSV برنامه **HWiNFO64**، **`nvidia-smi`** و **`psutil`**.
 - با منطق **debounce + hysteresis** (مکث روی `93°C` به‌مدت `10s`، ازسرگیری زیر `78°C` پس از حداقل `60s`) و **استراحت دوره‌ای `45 / 5`** تنها پروسه‌های مجاز مشخص‌شده (`--watch ffmpeg.exe`) را موقتاً معلق می‌کند.
 - هرگز به پروسه‌های حیاتی ویندوز یا PID خودش/والدش دست نمی‌زند، و با `Ctrl+C` یا دستور `resume-all` همه‌چیز را امن بازمی‌گرداند.
+- دارای سرور MCP (`mcp_server.py` با **۷ ابزار** شامل دروازه پیش‌چک دمایی `check_thermal_ok`) و کاملاً سازگار با اجرای هم‌زمان کنار `media-archive-compressor`، `meeting-silence-tool` و `compression-calculator`.
 
 ## Documentation
 

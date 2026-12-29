@@ -159,6 +159,24 @@ class TestThermalGuard(unittest.TestCase):
         guard.resume_all(include_ledger=True)
         self.assertFalse(ledger.exists())
 
+    def test_mcp_server_tools_and_preflight_gate(self):
+        try:
+            import mcp_server
+        except ImportError:
+            return
+        st = mcp_server.get_status(lhm_url="", hwinfo_csv="")
+        self.assertIn("psutil", st["sources"])
+        self.assertFalse(mcp_server.get_watch_status()["running"])
+        self.assertFalse(mcp_server.stop_watch()["ok"])
+        ok_res = mcp_server.check_thermal_ok(max_gpu_c=200.0, min_battery_pct=0.0, lhm_url="", hwinfo_csv="")
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["reasons"], [])
+        if st.get("gpu_temp_c") is not None:
+            bad = mcp_server.check_thermal_ok(max_gpu_c=1.0, lhm_url="", hwinfo_csv="")
+            self.assertFalse(bad["ok"])
+            self.assertTrue(bad["reasons"])
+        self.assertIsInstance(mcp_server.resume_all()["resumed_pids"], list)
+
 
 if __name__ == "__main__":
     unittest.main()
