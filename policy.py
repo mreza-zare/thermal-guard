@@ -19,7 +19,7 @@ class ThermalPolicy:
     ssd_warn_c: float = 65.0
     ssd_pause_c: float = 72.0
     ssd_resume_c: float = 60.0
-    sustain_seconds: float = 20.0
+    sustain_seconds: float = 35.0
     min_cooldown_seconds: float = 60.0
     max_cooldown_seconds: float = 300.0
     battery_pause_pct: float = 20.0
@@ -210,7 +210,7 @@ class ThermalStateMachine:
                 self.state = "COOLDOWN"
                 return PolicyDecision(state="COOLDOWN", action="PAUSE", reasons=pause)
             self.state = "WARNING"
-            return PolicyDecision(state="WARNING", action="NONE", reasons=pause + [f"sustained {self._hot_accum_s:.0f}/{p.sustain_seconds:.0f}s"])
+            return PolicyDecision(state="WARNING", action="NONE", reasons=pause + [f"sustained {int(self._hot_accum_s)}/{p.sustain_seconds:.0f}s"])
         elif warn:
             self._hot_accum_s = max(0.0, self._hot_accum_s - dt * 0.5)
         else:

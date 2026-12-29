@@ -10,7 +10,7 @@ Status: current. Quick start lives in [README](../README.md); technical details 
 
 **In scope (implemented):**
 - Read-only telemetry aggregation from `psutil`, `nvidia-smi`, LibreHardwareMonitor HTTP JSON (`127.0.0.1:8085/data.json`), and HWiNFO64 CSV sensor logs.
-- Hysteresis thermal state machine (`NORMAL`, `WARNING`, `COOLDOWN`, `EMERGENCY`) with leaky-bucket spike debounce (`20 s`), adaptive repeat-pause cooldown backoff (`60 s → 300 s`), battery unplugged guard (`<= 20%`), and optional periodic duty-cycle cooling (`45 / 5 min`).
+- Hysteresis thermal state machine (`NORMAL`, `WARNING`, `COOLDOWN`, `EMERGENCY`) with leaky-bucket spike debounce (`35 s`, clearing typical `PL2` turbo bursts), adaptive repeat-pause cooldown backoff (`60 s → 300 s`), battery unplugged guard (`<= 20%`), and optional periodic duty-cycle cooling (`45 / 5 min`).
 - Safe allow-list process `suspend()` / `resume()` with OS critical-process deny-list, own/ancestor PID protection, PID-reuse `create_time` guard, `--dry-run`, and `active_suspended.json` crash recovery (`resume-all`).
 - Optional Windows `PROCTHROTTLEMAX` clamp (`--allow-powercfg`, off by default; restores original value on exit) and `SetThreadExecutionState` sleep prevention (`--prevent-sleep`).
 - JSONL telemetry logging and summary reporting (`report`).
@@ -23,7 +23,7 @@ Status: current. Quick start lives in [README](../README.md); technical details 
 ## Observable rules
 
 - **Missing CPU temp honesty:** when no CPU temperature provider is active, `cpu_temp_c` is `None` (never fabricated), and GPU/SSD/battery/duty-cycle protection continue normally.
-- **No flapping:** brief spikes below `sustain_seconds` (`20 s`) trigger `WARNING` only, never `COOLDOWN`; 1-sample dips into `WARNING` decay gradually rather than resetting the debounce timer. Resuming requires both `elapsed >= cooldown_target` (`min_cooldown_seconds=60 s`, doubling up to `max_cooldown_seconds=300 s` on repeat thermal pauses within `180 s`) and temperatures below `resume_c`.
+- **No flapping:** brief spikes and typical `PL2` turbo bursts below `sustain_seconds` (`35 s`) trigger `WARNING` only, never `COOLDOWN`; 1-sample dips into `WARNING` decay gradually rather than resetting the debounce timer, and display counts truncate via `int(...)` so `N/N` never prints prior to pausing. Resuming requires both `elapsed >= cooldown_target` (`min_cooldown_seconds=60 s`, doubling up to `max_cooldown_seconds=300 s` on repeat thermal pauses within `180 s`) and temperatures below `resume_c`.
 - **Immediate emergency:** hitting `cpu_emergency_c` (`98°C`) or `gpu_emergency_c` (`92°C`) suspends immediately without debounce and emits an alert.
 - **Guaranteed resume:** `SIGINT`, `SIGTERM`, `atexit`, and `resume-all` resume every PID suspended by the guard.
 
