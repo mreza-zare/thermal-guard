@@ -19,8 +19,9 @@ class ThermalPolicy:
     ssd_warn_c: float = 65.0
     ssd_pause_c: float = 72.0
     ssd_resume_c: float = 60.0
-    sustain_seconds: float = 10.0
+    sustain_seconds: float = 20.0
     min_cooldown_seconds: float = 60.0
+    max_cooldown_seconds: float = 300.0
     battery_pause_pct: float = 20.0
     duty_work_min: float = 45.0
     duty_rest_min: float = 5.0
@@ -49,11 +50,29 @@ class ThermalStateMachine:
     def __init__(self, policy: ThermalPolicy):
         self.policy = policy
         self.state = "NORMAL"
-        self._hot_since: Optional[float] = None
+        self._hot_accum_s: float = 0.0
         self._cooldown_started: Optional[float] = None
         self._cooldown_kind: str = ""  # "thermal" | "duty" | "battery"
+        self._thermal_streak: int = 0
+        self._last_thermal_resume: Optional[float] = None
         self._work_accum_s: float = 0.0
         self._last_ts: Optional[float] = None
+
+    def _thermal_cooldown_target(self) -> float:
+        p = self.policy
+        scale = 2 ** max(0, self._thermal_streak - 1)
+        return min(max(p.min_cooldown_seconds, p.max_cooldown_seconds), p.min_cooldown_seconds * scale)
+
+    def sync_external_cooldown(self, now: float, active: bool = False, last_ended: float = 0.0) -> None:
+        """Align the periodic duty timer with a peer app's cooldown without bypassing thermal guards."""
+        if self.state in ("COOLDOWN", "EMERGENCY"):
+            return
+        if active:
+            self._work_accum_s = 0.0
+            return
+        work_limit_s = self.policy.duty_work_min * 60.0
+        if work_limit_s > 0 and last_ended > 0 and 0.0 <= (now - last_ended) < work_limit_s:
+            self._work_accum_s = max(0.0, now - last_ended)
 
     def _check_levels(self, snap: SensorSnapshot) -> Tuple[List[str], List[str], List[str], bool]:
         p = self.policy
@@ -114,11 +133,15 @@ class ThermalStateMachine:
 
         # 1. Immediate emergency escalation (no debounce)
         if emerg:
-            self._hot_since = self._hot_since or now
+            prev = self.state
+            if prev != "EMERGENCY":
+                if self._last_thermal_resume is not None and (now - self._last_thermal_resume) <= 180.0:
+                    self._thermal_streak += 1
+                else:
+                    self._thermal_streak = 1
             self._cooldown_started = self._cooldown_started or now
             self._cooldown_kind = "thermal"
             self._work_accum_s = 0.0
-            prev = self.state
             self.state = "EMERGENCY"
             return PolicyDecision(
                 state="EMERGENCY",
@@ -147,14 +170,23 @@ class ThermalStateMachine:
                 rem = max(0.0, rest_target - elapsed_cool)
                 return PolicyDecision(state="COOLDOWN", action="NONE", reasons=[f"duty cooldown ({rem:.0f}s left)"])
 
-            # Thermal cooldown: hold for min_cooldown_seconds AND until hysteresis resume temps met
-            if elapsed_cool >= p.min_cooldown_seconds and self._is_cool_enough(snap) and not battery_low:
+            # Thermal cooldown: exponential backoff on repeat pauses + hysteresis resume temps
+            cool_target = self._thermal_cooldown_target()
+            if elapsed_cool >= cool_target and self._is_cool_enough(snap) and not battery_low:
                 self._cooldown_started = None
                 self._cooldown_kind = ""
-                self._hot_since = None
+                self._hot_accum_s = 0.0
+                self._last_thermal_resume = now
                 self.state = "NORMAL"
                 return PolicyDecision(state="NORMAL", action="RESUME", reasons=["temperatures cooled below resume thresholds"])
-            return PolicyDecision(state=self.state, action="NONE", reasons=pause or ["cooling down to resume thresholds"])
+            rem = max(0.0, cool_target - elapsed_cool)
+            if pause:
+                return PolicyDecision(state=self.state, action="NONE", reasons=pause)
+            return PolicyDecision(state=self.state, action="NONE", reasons=[f"cooling down ({rem:.0f}s left, streak {self._thermal_streak})"])
+
+        # Reset repeat-pause backoff after running cleanly for 3 minutes
+        if self._thermal_streak and self._last_thermal_resume is not None and (now - self._last_thermal_resume) >= 180.0:
+            self._thermal_streak = 0
 
         # 3. Battery guard when unplugged
         if battery_low:
@@ -164,21 +196,25 @@ class ThermalStateMachine:
             self.state = "COOLDOWN"
             return PolicyDecision(state="COOLDOWN", action="PAUSE", reasons=[f"unplugged low battery ({snap.battery_pct:.0f}%)"])
 
-        # 4. Sustained thermal pause (debounced against brief turbo spikes)
+        # 4. Sustained thermal pause (leaky-bucket debounce against brief spikes and 1-sample dips)
         if pause:
-            if self._hot_since is None:
-                self._hot_since = now
-            sustained = now - self._hot_since
-            if sustained >= p.sustain_seconds:
+            self._hot_accum_s += min(dt, 10.0)
+            if self._hot_accum_s >= p.sustain_seconds:
+                if self._last_thermal_resume is not None and (now - self._last_thermal_resume) <= 180.0:
+                    self._thermal_streak += 1
+                else:
+                    self._thermal_streak = 1
                 self._cooldown_started = now
                 self._cooldown_kind = "thermal"
                 self._work_accum_s = 0.0
                 self.state = "COOLDOWN"
                 return PolicyDecision(state="COOLDOWN", action="PAUSE", reasons=pause)
             self.state = "WARNING"
-            return PolicyDecision(state="WARNING", action="NONE", reasons=pause + [f"sustained {sustained:.0f}/{p.sustain_seconds:.0f}s"])
+            return PolicyDecision(state="WARNING", action="NONE", reasons=pause + [f"sustained {self._hot_accum_s:.0f}/{p.sustain_seconds:.0f}s"])
+        elif warn:
+            self._hot_accum_s = max(0.0, self._hot_accum_s - dt * 0.5)
         else:
-            self._hot_since = None
+            self._hot_accum_s = 0.0
 
         # 5. Optional periodic duty-cycle cooldown (protects even when CPU temp sensor is unavailable)
         if watched_active and p.duty_work_min > 0 and p.duty_rest_min > 0:

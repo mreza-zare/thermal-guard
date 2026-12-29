@@ -80,6 +80,10 @@ class TestThermalGuard(unittest.TestCase):
         self.assertEqual(parsed["cpu_temp_c"], 84.5)
         self.assertEqual(parsed["ssd_temp_c"], 49.0)
         self.assertEqual(parsed["gpu_temp_c"], 56.0)
+        self.assertFalse(parsed["cpu_throttling"])
+
+        lhm_fixture["Children"][0]["Children"][0]["Children"][2]["Value"] = "1.0 °C"
+        self.assertTrue(parse_lhm_tree(lhm_fixture)["cpu_throttling"])
 
         csv_file = self.tmp / "hwinfo.csv"
         csv_file.write_text(
@@ -139,6 +143,37 @@ class TestThermalGuard(unittest.TestCase):
         self.assertEqual(sm2.step(SensorSnapshot(timestamp=650), watched_active=True).state, "COOLDOWN")
         self.assertEqual(sm2.step(SensorSnapshot(timestamp=725), watched_active=True).action, "RESUME")
 
+    def test_leaky_bucket_jitter_and_cooldown_backoff(self):
+        pol = ThermalPolicy(
+            cpu_warn_c=86, cpu_pause_c=93, cpu_resume_c=78, cpu_emergency_c=98,
+            sustain_seconds=10, min_cooldown_seconds=60, max_cooldown_seconds=300,
+            duty_work_min=0, duty_rest_min=0,
+        )
+        sm = ThermalStateMachine(pol)
+        # Brief 1-sample dip into WARNING (91C) must decay, not reset sustained counter to 0
+        sm.step(SensorSnapshot(timestamp=0, cpu_temp_c=95.0))
+        sm.step(SensorSnapshot(timestamp=4, cpu_temp_c=95.0))
+        sm.step(SensorSnapshot(timestamp=8, cpu_temp_c=95.0))
+        d_dip = sm.step(SensorSnapshot(timestamp=11, cpu_temp_c=91.0))
+        self.assertEqual(d_dip.state, "WARNING")
+        d_pause = sm.step(SensorSnapshot(timestamp=15, cpu_temp_c=95.0))
+        self.assertEqual(d_pause.action, "PAUSE")  # 8 - 1.5 + 4 = 10.5s >= 10s
+
+        # 1st cooldown resumes after 60s
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=76, cpu_temp_c=70.0)).action, "RESUME")
+
+        # Repeat pause within 180s escalates cooldown to 120s
+        sm.step(SensorSnapshot(timestamp=80, cpu_temp_c=95.0))
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=90, cpu_temp_c=95.0)).action, "PAUSE")
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=160, cpu_temp_c=60.0)).state, "COOLDOWN")  # 70s < 120s
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=211, cpu_temp_c=60.0)).action, "RESUME")  # 121s >= 120s
+
+        # After 180s clean running, streak resets back to 60s
+        sm.step(SensorSnapshot(timestamp=400, cpu_temp_c=75.0))
+        sm.step(SensorSnapshot(timestamp=405, cpu_temp_c=95.0))
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=415, cpu_temp_c=95.0)).action, "PAUSE")
+        self.assertEqual(sm.step(SensorSnapshot(timestamp=476, cpu_temp_c=60.0)).action, "RESUME")
+
     def test_protected_os_and_self_pid_never_targeted(self):
         my_pid = os.getpid()
         protected_pids = {my_pid, 1}
@@ -180,6 +215,46 @@ class TestThermalGuard(unittest.TestCase):
             self.assertFalse(bad["ok"])
             self.assertTrue(bad["reasons"])
         self.assertIsInstance(mcp_server.resume_all()["resumed_pids"], list)
+
+    def test_cross_app_cooldown_coordination(self):
+        import cooldown_sync
+
+        coord_file = self.tmp / "cooldown_state.json"
+        old_env = os.environ.get("MEDIA_SUITE_COOLDOWN_FILE")
+        os.environ["MEDIA_SUITE_COOLDOWN_FILE"] = str(coord_file)
+        try:
+            cooldown_sync.mark_cooldown_started("media-archive-compressor", "duty", 120.0, now=1000.0)
+            active, rem = cooldown_sync.is_other_cooldown_active(cooldown_sync.read_cooldown(), "thermal-guard", 1030.0)
+            self.assertTrue(active)
+            self.assertAlmostEqual(rem, 90.0, places=1)
+            # Same owner never treats itself as a peer
+            self.assertFalse(cooldown_sync.is_other_cooldown_active(cooldown_sync.read_cooldown(), "media-archive-compressor", 1030.0)[0])
+
+            # Dead PID is treated as stale, never blocks
+            stale = {"owner": "media-archive-compressor", "owner_pid": 999999, "cooldown_until": 2000.0}
+            self.assertFalse(cooldown_sync.is_other_cooldown_active(stale, "thermal-guard", 1000.0)[0])
+
+            # State machine defers duty timer while peer cools, yet keeps emergency active
+            sm = ThermalStateMachine(ThermalPolicy(duty_work_min=10, duty_rest_min=2))
+            sm.step(SensorSnapshot(timestamp=0.0), watched_active=True)
+            sm.step(SensorSnapshot(timestamp=550.0), watched_active=True)
+            sm.sync_external_cooldown(560.0, active=True)
+            self.assertEqual(sm.step(SensorSnapshot(timestamp=600.0), watched_active=True).action, "NONE")
+            self.assertEqual(sm.step(SensorSnapshot(timestamp=605.0, cpu_temp_c=99.0), watched_active=True).action, "ALERT_EMERGENCY")
+
+            # After peer finishes, duty timer aligns to elapsed time since last_cooldown_ended
+            sm2 = ThermalStateMachine(ThermalPolicy(duty_work_min=10, duty_rest_min=2))
+            sm2.sync_external_cooldown(1060.0, active=False, last_ended=1000.0)
+            self.assertAlmostEqual(sm2._work_accum_s, 60.0, places=1)
+
+            cooldown_sync.mark_cooldown_ended("media-archive-compressor", now=1120.0)
+            self.assertEqual(cooldown_sync.read_cooldown()["cooldown_until"], 0.0)
+            self.assertEqual(cooldown_sync.read_cooldown()["last_cooldown_ended"], 1120.0)
+        finally:
+            if old_env is None:
+                os.environ.pop("MEDIA_SUITE_COOLDOWN_FILE", None)
+            else:
+                os.environ["MEDIA_SUITE_COOLDOWN_FILE"] = old_env
 
 
 if __name__ == "__main__":

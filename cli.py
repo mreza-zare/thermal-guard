@@ -8,6 +8,13 @@ import sys
 import time
 from pathlib import Path
 
+from cooldown_sync import (
+    clear_owned_cooldown,
+    is_other_cooldown_active,
+    mark_cooldown_ended,
+    mark_cooldown_started,
+    read_cooldown,
+)
 from guard import ProcessGuard, set_prevent_sleep
 from policy import ThermalPolicy, ThermalStateMachine
 from sensors import collect_snapshot
@@ -90,12 +97,32 @@ def cmd_watch(args) -> None:
         f"duty={policy.duty_work_min:g}m/{policy.duty_rest_min:g}m powercfg={args.allow_powercfg}"
     )
     warned_no_cpu = False
+    last_seen_ext_end = 0.0
+    announced_peer_cool = False
     try:
         while running:
             snap = collect_snapshot(lhm_url=lhm_url, hwinfo_csv=hwinfo_csv)
             if snap.cpu_temp_c is None and not warned_no_cpu:
                 warned_no_cpu = True
                 print("Warning: no CPU temp source active; guarding GPU/SSD/battery/duty-cycle only.")
+            ext = read_cooldown()
+            peer_active, peer_rem = is_other_cooldown_active(ext, "thermal-guard", snap.timestamp)
+            if peer_active:
+                sm.sync_external_cooldown(snap.timestamp, active=True)
+                if not announced_peer_cool:
+                    announced_peer_cool = True
+                    peer_name = ext.get("owner") or "peer"
+                    print(f"[{time.strftime('%H:%M:%S')}] Cooldown active in {peer_name} (~{peer_rem:.0f}s left); deferring duty timer.")
+            else:
+                announced_peer_cool = False
+                try:
+                    ext_end = float(ext.get("last_cooldown_ended") or 0.0)
+                except (TypeError, ValueError):
+                    ext_end = 0.0
+                if ext_end > last_seen_ext_end:
+                    last_seen_ext_end = ext_end
+                    sm.sync_external_cooldown(snap.timestamp, active=False, last_ended=ext_end)
+
             active = guard.has_active_targets()
             dec = sm.step(snap, watched_active=active)
 
@@ -103,6 +130,9 @@ def cmd_watch(args) -> None:
             if dec.action == "PAUSE" or dec.action == "ALERT_EMERGENCY":
                 acted = guard.suspend_targets("; ".join(dec.reasons))
                 guard.set_cpu_turbo_cap(True, 99)
+                if not args.dry_run and sm._cooldown_kind in ("duty", "thermal"):
+                    dur_s = (policy.duty_rest_min * 60.0) if sm._cooldown_kind == "duty" else sm._thermal_cooldown_target()
+                    mark_cooldown_started("thermal-guard", sm._cooldown_kind, dur_s, now=snap.timestamp)
                 if dec.action == "ALERT_EMERGENCY":
                     print(f"[{time.strftime('%H:%M:%S')}] EMERGENCY: {dec.reasons} | suspended={acted}")
                     if sys.platform == "win32":
@@ -111,6 +141,8 @@ def cmd_watch(args) -> None:
             elif dec.action == "RESUME":
                 acted = guard.resume_all(include_ledger=False)
                 guard.set_cpu_turbo_cap(False)
+                if not args.dry_run:
+                    last_seen_ext_end = mark_cooldown_ended("thermal-guard", now=snap.timestamp)
             elif dec.state == "WARNING":
                 guard.set_cpu_turbo_cap(True, 99)
 
@@ -130,6 +162,8 @@ def cmd_watch(args) -> None:
             )
             time.sleep(poll_s)
     finally:
+        if not args.dry_run:
+            clear_owned_cooldown("thermal-guard")
         guard.cleanup()
         print("thermal-guard stopped; all suspended processes resumed and settings restored.")
 

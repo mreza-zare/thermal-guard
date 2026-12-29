@@ -70,13 +70,14 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
-def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
-    """Extract CPU package, GPU core, and highest active SSD temperature from LibreHardwareMonitor JSON."""
+def parse_lhm_tree(data: dict) -> Dict[str, Optional[object]]:
+    """Extract CPU package, GPU core, active SSD temperature, and TjMax throttling from LibreHardwareMonitor JSON."""
     cpu_temps: List[float] = []
     cpu_pkg: List[float] = []
     gpu_core: List[float] = []
     gpu_temps: List[float] = []
     ssd_temps: List[float] = []
+    tjmax_margins: List[float] = []
 
     def walk(node: dict, hw_ctx: str) -> None:
         text = str(node.get("Text") or "")
@@ -90,7 +91,11 @@ def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
                 ctx = f"{hw_ctx} {low}".strip()
 
         if "°c" in val_str.lower() or node_type == "temperature":
-            if any(skip in low for skip in ("distance to tjmax", "warning temperature", "critical temperature")):
+            if "distance to tjmax" in low:
+                mv = _parse_number(val_str)
+                if mv is not None and -5.0 <= mv <= 120.0:
+                    tjmax_margins.append(mv)
+            elif any(skip in low for skip in ("warning temperature", "critical temperature")):
                 pass
             else:
                 v = _parse_number(val_str)
@@ -116,6 +121,7 @@ def parse_lhm_tree(data: dict) -> Dict[str, Optional[float]]:
         "cpu_temp_c": max(cpu_pkg) if cpu_pkg else (max(cpu_temps) if cpu_temps else None),
         "gpu_temp_c": max(gpu_core) if gpu_core else (max(gpu_temps) if gpu_temps else None),
         "ssd_temp_c": max(ssd_temps) if ssd_temps else None,
+        "cpu_throttling": (min(tjmax_margins) <= 2.0) if tjmax_margins else None,
     }
 
 
@@ -269,8 +275,8 @@ def collect_snapshot(
             if hw.get("cpu_throttling") is not None:
                 snap.cpu_throttling = hw["cpu_throttling"]
 
-    # 3. LibreHardwareMonitor local JSON API (fills any missing temps)
-    if lhm_url and (snap.cpu_temp_c is None or snap.ssd_temp_c is None or snap.gpu_temp_c is None):
+    # 3. LibreHardwareMonitor local JSON API (fills any missing temps/throttling)
+    if lhm_url and (snap.cpu_temp_c is None or snap.ssd_temp_c is None or snap.gpu_temp_c is None or snap.cpu_throttling is None):
         lhm = read_libre_hardware_monitor(lhm_url)
         if lhm:
             snap.sources.append("librehardwaremonitor")
@@ -280,6 +286,8 @@ def collect_snapshot(
                 snap.gpu_temp_c = lhm["gpu_temp_c"]
             if snap.ssd_temp_c is None and lhm.get("ssd_temp_c") is not None:
                 snap.ssd_temp_c = lhm["ssd_temp_c"]
+            if snap.cpu_throttling is None and lhm.get("cpu_throttling") is not None:
+                snap.cpu_throttling = lhm["cpu_throttling"]
 
     # 4. nvidia-smi (official NVIDIA telemetry)
     nv = read_nvidia_smi()

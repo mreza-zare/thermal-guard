@@ -47,7 +47,8 @@ Available MCP tools (7): `get_status`, `check_thermal_ok` (pre-flight gate befor
 ### 4-Repo Media Suite Compatibility
 
 - Watches `ffmpeg.exe` for **both** `meeting-silence-tool` and `media-archive-compressor` concurrently.
-- Because Windows `SuspendThread` / `ResumeThread` is **reference-counted**, if both `thermal-guard` and `media-archive-compressor` suspend the same `ffmpeg.exe` PID, each resumes its own lock cleanly with no premature unpause (still, prefer enabling duty-cycle cooldown in **one** tool at a time for clarity).
+- Because Windows `SuspendThread` / `ResumeThread` is **reference-counted**, if both `thermal-guard` and `media-archive-compressor` suspend the same `ffmpeg.exe` PID, each resumes its own lock cleanly with no premature unpause.
+- **Automatic periodic cooldown coordination:** both `thermal-guard` and `media-archive-compressor` share a tiny atomic `cooldown_state.json` (override with `MEDIA_SUITE_COOLDOWN_FILE`), so whichever hits its duty limit first runs the rest while the other defers and aligns its clock instead of resting twice (thermal/emergency/battery safety guards always stay active).
 - Call `check_thermal_ok()` before launching long batches from an orchestrating MCP agent.
 
 ### Enabling CPU Temperature Sources (Recommended)
@@ -61,9 +62,9 @@ Available MCP tools (7): `get_status`, `check_thermal_ok` (pre-flight gate befor
 
 | Metric | Warn | Pause (`COOLDOWN`) | Resume | Emergency |
 | --- | --- | --- | --- | --- |
-| CPU Package | `86°C` | `93°C` (sustained `10 s`) | `78°C` (after min `60 s`) | `98°C` (immediate) |
-| GPU | `80°C` | `86°C` (sustained `10 s`) | `74°C` (after min `60 s`) | `92°C` (immediate) |
-| NVMe SSD | `65°C` | `72°C` (sustained `10 s`) | `60°C` (after min `60 s`) | — |
+| CPU Package | `86°C` | `93°C` (sustained `20 s`) | `78°C` (after `60 s → 300 s` backoff) | `98°C` (immediate) |
+| GPU | `80°C` | `86°C` (sustained `20 s`) | `74°C` (after `60 s → 300 s` backoff) | `92°C` (immediate) |
+| NVMe SSD | `65°C` | `72°C` (sustained `20 s`) | `60°C` (after `60 s → 300 s` backoff) | — |
 | Battery (unplugged) | — | `<= 20%` | AC plugged / `> 20%` | — |
 | Duty-cycle (optional) | — | `45 min` work | `5 min` rest | — |
 
@@ -81,7 +82,7 @@ python -m unittest discover -s tests -v
 
 ابزار سبک و ایمن برای **پایش دما و محافظت از سلامت سخت‌افزار** در ویندوز هنگام پردازش‌های سنگین و طولانی (مثل انکود `libx265`):
 - به‌جای نوشتن یا باندل کردن درایور ناشناخته، از منابع معتبر و رسمی استفاده می‌کند: **LibreHardwareMonitor** (`MPL-2.0` از طریق API محلی `127.0.0.1:8085`)، لاگ CSV برنامه **HWiNFO64**، **`nvidia-smi`** و **`psutil`**.
-- با منطق **debounce + hysteresis** (مکث روی `93°C` به‌مدت `10s`، ازسرگیری زیر `78°C` پس از حداقل `60s`) و **استراحت دوره‌ای `45 / 5`** تنها پروسه‌های مجاز مشخص‌شده (`--watch ffmpeg.exe`) را موقتاً معلق می‌کند.
+- با منطق **debounce + hysteresis** (مکث روی `93°C` به‌مدت `20s` با فیلتر نوسان، ازسرگیری زیر `78°C` با backoff تطبیقی `60s → 300s`) و **استراحت دوره‌ای `45 / 5`** تنها پروسه‌های مجاز مشخص‌شده (`--watch ffmpeg.exe`) را موقتاً معلق می‌کند.
 - هرگز به پروسه‌های حیاتی ویندوز یا PID خودش/والدش دست نمی‌زند، و با `Ctrl+C` یا دستور `resume-all` همه‌چیز را امن بازمی‌گرداند.
 - دارای فایل اجرایی کم‌حجم `ThermalGuard.exe` (ساخته‌شده از `launcher.cs`) با منوی ساده، سرور MCP (`mcp_server.py` با **۷ ابزار** شامل دروازه پیش‌چک دمایی `check_thermal_ok`) و کاملاً سازگار با اجرای هم‌زمان کنار `media-archive-compressor`، `meeting-silence-tool` و `compression-calculator`.
 

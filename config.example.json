@@ -17,8 +17,9 @@
     "ssd_warn_c": 65.0,
     "ssd_pause_c": 72.0,
     "ssd_resume_c": 60.0,
-    "sustain_seconds": 10.0,
+    "sustain_seconds": 20.0,
     "min_cooldown_seconds": 60.0,
+    "max_cooldown_seconds": 300.0,
     "battery_pause_pct": 20.0,
     "duty_work_min": 45.0,
     "duty_rest_min": 5.0
