@@ -13,7 +13,7 @@ A safe, lightweight Windows hardware thermal monitor and allow-list process guar
 
 ## Quick Start
 
-On Windows, double-click **`ThermalGuard.exe`** (compiled from [`launcher.cs`](launcher.cs)) for an interactive menu (`status`, `watch`, `report`, `resume-all`), or pass any CLI flags straight through (for example, `ThermalGuard.exe --json status`).
+On Windows, double-click **`ThermalGuard.exe`** (compiled from [`launcher.cs`](launcher.cs)) for an interactive menu (`status`, `watch`, `report`, `resume-all`, `Open LibreHardwareMonitor`), or pass any CLI flags straight through (for example, `ThermalGuard.exe --json status`). When `status` or `watch` runs and port `8085` is not yet listening, `ThermalGuard.exe` automatically starts `LibreHardwareMonitor.exe` if installed (detected via `THERMAL_GUARD_LHM_EXE`, `PATH`, WinGet packages, or `Program Files`).
 
 ```bash
 pip install -r requirements.txt

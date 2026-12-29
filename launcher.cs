@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 
 internal static class Program
 {
@@ -30,6 +32,11 @@ internal static class Program
 
         if (args.Length > 0)
         {
+            string cmd = FindSubcommand(args);
+            if (cmd == "status" || cmd == "watch")
+            {
+                EnsureLibreHardwareMonitor(waitReadyMs: 4000, quietIfRunning: true);
+            }
             return RunCli(python, script, exeDir, args);
         }
 
@@ -49,6 +56,7 @@ internal static class Program
             Console.WriteLine("  3. Watch (dry-run, log only)");
             Console.WriteLine("  4. Report (summary of recorded logs)");
             Console.WriteLine("  5. Resume all suspended processes");
+            Console.WriteLine("  6. Open LibreHardwareMonitor");
             Console.WriteLine("  0. Exit");
             Console.WriteLine("----------------------------------------");
             Console.Write("Select an option [1]: ");
@@ -66,18 +74,22 @@ internal static class Program
 
             string[] cmdArgs;
             bool isWatch = false;
+            bool needsSensors = false;
             switch (choice)
             {
                 case "1":
                     cmdArgs = new[] { "status" };
+                    needsSensors = true;
                     break;
                 case "2":
                     cmdArgs = new[] { "watch", "--prevent-sleep" };
                     isWatch = true;
+                    needsSensors = true;
                     break;
                 case "3":
                     cmdArgs = new[] { "watch", "--dry-run" };
                     isWatch = true;
+                    needsSensors = true;
                     break;
                 case "4":
                     cmdArgs = new[] { "report" };
@@ -85,6 +97,11 @@ internal static class Program
                 case "5":
                     cmdArgs = new[] { "resume-all" };
                     break;
+                case "6":
+                    Console.WriteLine();
+                    EnsureLibreHardwareMonitor(waitReadyMs: 4000, quietIfRunning: false);
+                    PauseIfInteractive(true);
+                    continue;
                 case "0":
                     return 0;
                 default:
@@ -93,6 +110,10 @@ internal static class Program
             }
 
             Console.WriteLine();
+            if (needsSensors)
+            {
+                EnsureLibreHardwareMonitor(waitReadyMs: 4000, quietIfRunning: true);
+            }
             if (isWatch)
             {
                 Console.WriteLine("Press Ctrl+C to stop safely (suspended processes will resume).");
@@ -154,6 +175,182 @@ internal static class Program
         {
             Console.CancelKeyPress -= ignoreCancel;
         }
+    }
+
+    private static string FindSubcommand(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i].Trim();
+            if (a == "--config")
+            {
+                i++;
+                continue;
+            }
+            if (a.StartsWith("-"))
+            {
+                continue;
+            }
+            return a.ToLowerInvariant();
+        }
+        return "";
+    }
+
+    private static void EnsureLibreHardwareMonitor(int waitReadyMs, bool quietIfRunning)
+    {
+        if (IsLoopbackPortOpen(8085, 250))
+        {
+            if (!quietIfRunning)
+            {
+                Console.WriteLine("LibreHardwareMonitor is already active on 127.0.0.1:8085.");
+            }
+            return;
+        }
+
+        try
+        {
+            if (Process.GetProcessesByName("LibreHardwareMonitor").Length > 0)
+            {
+                if (!quietIfRunning)
+                {
+                    Console.WriteLine("LibreHardwareMonitor is already running.");
+                }
+                return;
+            }
+        }
+        catch
+        {
+        }
+
+        string lhmExe = FindLibreHardwareMonitor();
+        if (lhmExe == null)
+        {
+            if (!quietIfRunning)
+            {
+                Console.WriteLine("LibreHardwareMonitor.exe not found. Set THERMAL_GUARD_LHM_EXE or install via winget.");
+            }
+            return;
+        }
+
+        try
+        {
+            Console.WriteLine("Starting LibreHardwareMonitor...");
+            var info = new ProcessStartInfo
+            {
+                FileName = lhmExe,
+                WorkingDirectory = Path.GetDirectoryName(lhmExe),
+                UseShellExecute = true
+            };
+            Process.Start(info);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("Could not start LibreHardwareMonitor: " + ex.Message);
+            return;
+        }
+
+        int waited = 0;
+        while (waited < waitReadyMs)
+        {
+            if (IsLoopbackPortOpen(8085, 250))
+            {
+                return;
+            }
+            Thread.Sleep(250);
+            waited += 250;
+        }
+    }
+
+    private static bool IsLoopbackPortOpen(int port, int timeoutMs)
+    {
+        try
+        {
+            using (var client = new TcpClient())
+            {
+                IAsyncResult ar = client.BeginConnect("127.0.0.1", port, null, null);
+                bool ok = ar.AsyncWaitHandle.WaitOne(timeoutMs);
+                if (!ok)
+                {
+                    return false;
+                }
+                client.EndConnect(ar);
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string FindLibreHardwareMonitor()
+    {
+        string env = Environment.GetEnvironmentVariable("THERMAL_GUARD_LHM_EXE");
+        if (!string.IsNullOrEmpty(env) && File.Exists(env))
+        {
+            return env;
+        }
+
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathEnv.Split(';'))
+        {
+            string clean = dir.Trim().Trim('"');
+            if (clean.Length == 0)
+            {
+                continue;
+            }
+            try
+            {
+                string candidate = Path.Combine(clean, "LibreHardwareMonitor.exe");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrEmpty(localAppData))
+        {
+            string wgPkgs = Path.Combine(localAppData, "Microsoft", "WinGet", "Packages");
+            if (Directory.Exists(wgPkgs))
+            {
+                try
+                {
+                    string[] dirs = Directory.GetDirectories(wgPkgs, "LibreHardwareMonitor*");
+                    Array.Sort(dirs);
+                    Array.Reverse(dirs);
+                    foreach (string d in dirs)
+                    {
+                        string candidate = Path.Combine(d, "LibreHardwareMonitor.exe");
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        string[] fixedPaths = new[]
+        {
+            @"C:\Program Files\LibreHardwareMonitor\LibreHardwareMonitor.exe",
+            @"C:\Program Files (x86)\LibreHardwareMonitor\LibreHardwareMonitor.exe"
+        };
+        foreach (string p in fixedPaths)
+        {
+            if (File.Exists(p))
+            {
+                return p;
+            }
+        }
+        return null;
     }
 
     private static string FindPython()

@@ -8,7 +8,7 @@ Status: current. See [product.md](product.md) for policy rules and [README](../R
 - [`policy.py`](../policy.py) — pure state machine (`ThermalPolicy`, `ThermalStateMachine`, `PolicyDecision`) with zero OS side effects for easy testing.
 - [`guard.py`](../guard.py) — allow-list process controller (`ProcessGuard`), OS deny-list + ancestor PID chain protection, atomic `active_suspended.json` ledger, PID-reuse `create_time` check, optional `powercfg` clamp/restore, and `SetThreadExecutionState` sleep guard.
 - [`cli.py`](../cli.py) — `argparse` interface (`status`, `watch`, `report`, `resume-all`, `init-config`) with `SIGINT`/`SIGTERM`/`atexit` cleanup hooks.
-- [`launcher.cs`](../launcher.cs) / `ThermalGuard.exe` — tiny native Windows console launcher (`csc.exe`, zero external dependencies) offering an interactive menu when double-clicked and forwarding CLI arguments and `Ctrl+C` cleanly to `cli.py`.
+- [`launcher.cs`](../launcher.cs) / `ThermalGuard.exe` — tiny native Windows console launcher (`csc.exe`, zero external dependencies) offering an interactive menu when double-clicked (auto-starting `LibreHardwareMonitor.exe` on `status`/`watch` if port `8085` is not yet active, plus manual open option `6`) and forwarding CLI arguments and `Ctrl+C` cleanly to `cli.py`.
 - [`mcp_server.py`](../mcp_server.py) — optional `FastMCP("thermal-guard")` `stdio` server exposing 7 tools including `check_thermal_ok()` pre-flight gate (`requirements-mcp.txt`).
 - [`tests/test_thermal_guard.py`](../tests/test_thermal_guard.py) — isolated `unittest` suite.
 

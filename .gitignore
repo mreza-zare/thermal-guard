@@ -3,6 +3,7 @@ config.local.json
 active_suspended.json
 thermal_log*.jsonl
 *.csv
+*.lnk
 data/
 
 # Python / OS / IDE
